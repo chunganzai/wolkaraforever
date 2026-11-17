@@ -6,5 +6,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 . wolkaraforever/tools/env.sh
 wolkaraforever/tools/prepare.sh
+ROOT=$PWD
 cd build/platform
-exec tools/package_ipa.sh "$@"
+tools/package_ipa.sh "$@"
+# Fork fix: the release workflow uploads the .ipa from the repository root.
+case "${1:-}" in /*|"") ;; *) [ -f "$1" ] && cp -f "$1" "$ROOT/$1" ;; esac
