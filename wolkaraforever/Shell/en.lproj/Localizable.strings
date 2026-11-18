@@ -156,6 +156,7 @@
 "locale.frFR" = "French";
 "locale.esES" = "Spanish";
 "locale.deDE" = "German";
+"locale.zhTW" = "Traditional Chinese";
 
 "home.settings.title" = "Settings";
 "home.settings.message" = "Updates install automatically while this app is open. Settings and addons are preserved. Startup preparation is separate from downloading updates.";
