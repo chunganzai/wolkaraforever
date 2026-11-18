@@ -7,6 +7,9 @@ cd "$(dirname "$0")/../.."
 . wolkaraforever/tools/env.sh
 wolkaraforever/tools/prepare.sh
 ROOT=$PWD
+# Fork fix: personal build for logging in, keep the public system root certificates
+# (the workflow passes NO; WoW Forever login needs them, see docs/IPHONE.md).
+export TOLKARA_SYSTEM_ROOTS=YES
 cd build/platform
 tools/package_ipa.sh "$@"
 # Fork fix: the release workflow uploads the .ipa from the repository root.
