@@ -82,7 +82,7 @@ static BOOL TokenPresent(NSString *domain) {
 }
 BOOL TKBattleNetWriteTicket(NSString *ticket, NSString *userName, NSString *region, NSString *locale, NSString *domain) {
     if (![@[@"US",@"EU",@"KR",@"TW"] containsObject:region] ||
-        ![@[@"enUS",@"frFR",@"deDE",@"esES"] containsObject:locale]) return NO;
+        ![@[@"enUS",@"frFR",@"deDE",@"esES",@"zhTW"] containsObject:locale]) return NO;
     NSData *encoded=TKBattleNetEncodeLaunchTicket(ticket,userName);
     if (!encoded) return NO;
     TKBattleNetClearTicket(domain);
@@ -131,7 +131,7 @@ static void ClearHandOffLocked(void) {
     [self clear];
     NSString *upper=region.uppercaseString;
     if (!TicketValid(ticket) || ![@[@"US",@"EU",@"KR",@"TW"] containsObject:upper] ||
-        ![@[@"enUS",@"frFR",@"deDE",@"esES"] containsObject:locale]) {
+        ![@[@"enUS",@"frFR",@"deDE",@"esES",@"zhTW"] containsObject:locale]) {
         WKLog("battle-login", @"callback refused: invalid result");
         return NO;
     }
