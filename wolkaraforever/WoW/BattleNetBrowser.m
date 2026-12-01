@@ -37,6 +37,9 @@
 - (instancetype)initWithRegion:(NSString *)region locale:(NSString *)locale {
     if ((self=[super init])) {
         _region=[region.lowercaseString copy];
+        // Personal build: Taiwan accounts sign in through the KR login servers (TW.actual
+        // closes the socket, BLZ51901016), while Region Taiwan keeps the fast TW CDN list.
+        if ([_region isEqualToString:@"tw"]) _region=@"kr";
         _locale=[locale copy];
     }
     return self;
