@@ -106,7 +106,7 @@ static NSDictionary<NSString *, NSDictionary *> *TKWolkaraForeverConfigSchema(vo
             // database long before this schema knew it, so the game's German setting was
             // being refused on export and silently dropped on import.
             @"WoWLocale": @{@"kind": @"enum", @"values": @[@"enUS", @"frFR", @"esES", @"deDE", @"zhTW"]},
-            @"WolkaraForeverAppLanguage": @{@"kind": @"enum", @"values": @[@"en", @"de", @"fr", @"system"]},
+            @"WolkaraForeverAppLanguage": @{@"kind": @"enum", @"values": @[@"en", @"de", @"fr", @"zh-Hant", @"system"]},
             @"WolkaraForeverGameLanguageOfferShown": @{@"kind": @"bool"},
             @"AKVoiceEnabled": @{@"kind": @"bool"},
             @"AKVoiceMode": @{@"kind": @"int", @"min": @0, @"max": @1},
@@ -127,6 +127,12 @@ static NSDictionary<NSString *, NSDictionary *> *TKWolkaraForeverConfigSchema(vo
             // controls would not accept.
             @"WolkaraForeverTouchLayoutV1": @{@"kind": @"arrangement"},
             @"WolkaraForeverProfilesV1": @{@"kind": @"arrangements"},
+            // Battery Saver. Four spellings and three timeouts; anything else is refused on
+            // import, which is the same answer the readers give a hand-edited value.
+            @"WolkaraForeverBatterySaverFrameLimitV1": @{@"kind": @"enum",
+                @"values": @[@"off", @"auto", @"30", @"60"]},
+            @"WolkaraForeverBatterySaverAFKMinutesV1": @{@"kind": @"enum",
+                @"values": @[@0, @2, @5, @10]},
         };
     });
     return schema;
