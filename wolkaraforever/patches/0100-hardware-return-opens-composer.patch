@@ -1,0 +1,42 @@
+diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+index dd8166c..06fd153 100644
+--- a/translation/AppKit/AppKit.m
++++ b/translation/AppKit/AppKit.m
+@@ -1294,9 +1294,34 @@ static BOOL AKIsFinger(NSSet<UITouch *> *t) { return t.anyObject.type == UITouch
+         [NSApp postEvent:e atStart:NO];
+     }
+ }
+-- (void)pressesBegan:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { if ([self ak_consumeBatterySaverInput:@"key"]) return; [_batterySaver setHeld:YES reason:@"key"]; [self postKeys:p down:YES]; }
+-- (void)pressesEnded:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { [_batterySaver setHeld:NO reason:@"key"]; [self postKeys:p down:NO]; }
+-- (void)pressesCancelled:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { [_batterySaver setHeld:NO reason:@"key"]; [self postKeys:p down:NO]; }
++// Personal build: a hardware keyboard's Return (no modifiers) is offered to the touch controls
++// first. When they take it (the Chat Composer opens for typing, so iPadOS's input method can show
++// its candidates), neither that Return nor its release reaches the game; the Composer opens the
++// game's chat itself.
++static BOOL tkReturnTaken;
++- (NSSet<UIPress *> *)tk_offerHardwareReturn:(NSSet<UIPress *> *)p down:(BOOL)down {
++    NSMutableSet<UIPress *> *kept = nil;
++    for (UIPress *press in p) {
++        UIKey *k = press.key;
++        if (!k || (k.keyCode != UIKeyboardHIDUsageKeyboardReturnOrEnter && k.keyCode != UIKeyboardHIDUsageKeypadEnter)) continue;
++        BOOL take;
++        if (down) {
++            UIKeyModifierFlags held = k.modifierFlags & (UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierCommand);
++            take = !held && [_touchControls respondsToSelector:@selector(takeHardwareReturn)] && [_touchControls takeHardwareReturn];
++            tkReturnTaken = take;
++        } else {
++            take = tkReturnTaken;
++            tkReturnTaken = NO;
++        }
++        if (!take) continue;
++        if (!kept) kept = [p mutableCopy];
++        [kept removeObject:press];
++    }
++    return kept ?: p;
++}
++- (void)pressesBegan:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { if ([self ak_consumeBatterySaverInput:@"key"]) return; [_batterySaver setHeld:YES reason:@"key"]; p = [self tk_offerHardwareReturn:p down:YES]; if (p.count) [self postKeys:p down:YES]; }
++- (void)pressesEnded:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { [_batterySaver setHeld:NO reason:@"key"]; p = [self tk_offerHardwareReturn:p down:NO]; if (p.count) [self postKeys:p down:NO]; }
++- (void)pressesCancelled:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { [_batterySaver setHeld:NO reason:@"key"]; p = [self tk_offerHardwareReturn:p down:NO]; if (p.count) [self postKeys:p down:NO]; }
+ @end
+ 
+ @interface AKHostViewController : UIViewController

@@ -233,6 +233,8 @@ static unsigned short const AKChatKeyEscape = 53;
     NSString *_draftBeforeCapture;
     BOOL _provisional;
     BOOL _ownsChat;
+    // Personal build: this Open is for typing (openForTypingWithSource:), not for listening.
+    BOOL _typingOnly;
 }
 
 + (instancetype)shared {
@@ -388,6 +390,12 @@ static unsigned short const AKChatKeyEscape = 53;
     }
     _ownsChat = YES;
     _draftBeforeCapture = self.draft;
+    if (_typingOnly) {
+        // Hardware keyboard: no capture is asked for, so nothing can listen or overwrite typing.
+        AKLog(@"chat-composer: opened for typing (hardware keyboard); no capture");
+        [self setState:self.draft.length ? AKChatComposerStateReady : AKChatComposerStateEditing];
+        return YES;
+    }
     [self setState:self.draft.length ? AKChatComposerStateReady : AKChatComposerStateListening];
     [self requestCapture:YES generation:generation];
     if (!_captureRequest && !_testOnlyCapture) {
@@ -398,6 +406,13 @@ static unsigned short const AKChatKeyEscape = 53;
         [self setState:self.draft.length ? AKChatComposerStateReady : AKChatComposerStateEditing];
     }
     return YES;
+}
+
+- (BOOL)openForTypingWithSource:(AKChatComposerSource)source {
+    _typingOnly = YES;
+    BOOL opened = [self openWithSource:source];
+    _typingOnly = NO;
+    return opened;
 }
 
 - (void)userChangedDraft:(NSString *)text {
