@@ -172,6 +172,11 @@ void AKChatDeliveryModeResetCacheForTesting(void);
 /// Open the Composer. Returns NO when it is already open, when the feature is off, or when the
 /// guest could not be asked to open its chat - in which case nothing is left open behind.
 - (BOOL)openWithSource:(AKChatComposerSource)source;
+/// Personal build: the same Open, for typing on a hardware keyboard. The game's chat is opened
+/// exactly as above, but the microphone is never asked: the card goes straight to editing, so
+/// iPadOS's input method (Zhuyin, Pinyin, Kana) composes in the draft and the player picks
+/// candidates there before Send.
+- (BOOL)openForTypingWithSource:(AKChatComposerSource)source;
 /// The player changed the text. Capture is paused first: words arriving afterwards belong to a
 /// generation that is no longer in force.
 - (void)userChangedDraft:(NSString *)text;

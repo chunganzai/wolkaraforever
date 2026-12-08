@@ -1,0 +1,77 @@
+diff --git a/translation/AppKit/AppKit.m b/translation/AppKit/AppKit.m
+--- a/translation/AppKit/AppKit.m
++++ b/translation/AppKit/AppKit.m
+@@ -860,11 +860,30 @@
+         (void)pad;AKHostView *view=weakSelf;if(!view || !view.window.isKeyWindow)return;
+         if(view->_controllerTouchpadActive)return;
+         if([view ak_consumeBatterySaverInput:@"mouse"])return;
++        // Personal build: on iPadOS a mouse wheel arrives as a smoothed stream on the pad's x axis
++        // (y stays 0): a notch is a burst of growing values (0.02, 14, 69 ... 340) ending in a 0.
++        // The game reads non-precise deltas as lines and only zooms or scrolls on deltaY, so a
++        // burst becomes whole vertical lines: one at once, then one per TKWheelStep of travel.
++        // Nothing goes on deltaX, so no horizontal scroll reaches the game.
++        static const float TKWheelStep = 160;
++        static float tkWheelTravel; static int tkWheelLines; static BOOL tkWheelBurst;
++        static unsigned tkScrollLogged;
++        float v = y != 0 ? y : x;
++        if (fabsf(v) < 0.01f) {
++            if (tkWheelBurst && tkScrollLogged < 60) { tkScrollLogged++; AKLog(@"mouse wheel burst travel=%.0f lines=%d", tkWheelTravel, tkWheelLines); }
++            tkWheelBurst = NO; tkWheelTravel = 0; tkWheelLines = 0;
++            return;
++        }
++        if (tkWheelBurst && (v > 0) != (tkWheelTravel > 0)) { tkWheelTravel = 0; tkWheelLines = 0; }
++        tkWheelBurst = YES; tkWheelTravel += v;
++        int due = 1 + (int)(fabsf(tkWheelTravel) / TKWheelStep);
++        if (due <= tkWheelLines) return;
++        float lines = copysignf(due - tkWheelLines, v); tkWheelLines = due;
+         NSEvent *event=[NSEvent new];event.window=view.nsWindow;event.type=NSEventTypeScrollWheel;
+         event.locationInWindow=view.nsWindow.ak_mouseLocation;event.modifierFlags=view->_mods;
+         // GCMouse reports the device's own direction. AppKit's deltas follow
+         // natural scrolling, the default on the iPad as on the Mac.
+-        event.deltaX=event.scrollingDeltaX=-x;event.deltaY=event.scrollingDeltaY=-y;
++        event.deltaX=event.scrollingDeltaX=0;event.deltaY=event.scrollingDeltaY=-lines;
+         event.timestamp=NSProcessInfo.processInfo.systemUptime;[NSApp postEvent:event atStart:NO];
+     };
+     AKLog(@"raw mouse input installed");
+@@ -1294,9 +1313,38 @@
+         [NSApp postEvent:e atStart:NO];
+     }
+ }
+-- (void)pressesBegan:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { if ([self ak_consumeBatterySaverInput:@"key"]) return; [_batterySaver setHeld:YES reason:@"key"]; [self postKeys:p down:YES]; }
+-- (void)pressesEnded:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { [_batterySaver setHeld:NO reason:@"key"]; [self postKeys:p down:NO]; }
+-- (void)pressesCancelled:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { [_batterySaver setHeld:NO reason:@"key"]; [self postKeys:p down:NO]; }
++// Personal build: a hardware keyboard's Return (no modifiers) is offered to the touch controls
++// first. When they take it (the Chat Composer opens for typing, so iPadOS's input method can show
++// its candidates), neither that Return nor its release reaches the game; the Composer opens the
++// game's chat itself.
++static BOOL tkReturnTaken;
++- (NSSet<UIPress *> *)tk_offerHardwareReturn:(NSSet<UIPress *> *)p down:(BOOL)down {
++    NSMutableSet<UIPress *> *kept = nil;
++    for (UIPress *press in p) {
++        UIKey *k = press.key;
++        if (!k || (k.keyCode != UIKeyboardHIDUsageKeyboardReturnOrEnter && k.keyCode != UIKeyboardHIDUsageKeypadEnter)) continue;
++        BOOL take;
++        if (down) {
++            UIKeyModifierFlags held = k.modifierFlags & (UIKeyModifierShift | UIKeyModifierControl | UIKeyModifierAlternate | UIKeyModifierCommand);
++            take = !held && [_touchControls respondsToSelector:@selector(takeHardwareReturn)] && [_touchControls takeHardwareReturn];
++            tkReturnTaken = take;
++        } else {
++            take = tkReturnTaken;
++            tkReturnTaken = NO;
++        }
++        if (!take) continue;
++        if (!kept) kept = [p mutableCopy];
++        [kept removeObject:press];
++    }
++    return kept ?: p;
++}
++// While the controls' text input has the keyboard (the draft, a password field), presses that
++// reach this view came up the responder chain from it. They are not the game's: handing them on
++// (super) is what lets UIKit's text input - and the input method's candidates - have them.
++// Releases still go to the game too, so a key held when the draft opened is let go there.
++- (void)pressesBegan:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { if ([self ak_consumeBatterySaverInput:@"key"]) return; if (_touchControls.keyboardVisible) { [super pressesBegan:p withEvent:e]; return; } [_batterySaver setHeld:YES reason:@"key"]; p = [self tk_offerHardwareReturn:p down:YES]; if (p.count) [self postKeys:p down:YES]; }
++- (void)pressesEnded:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { if (_touchControls.keyboardVisible) [super pressesEnded:p withEvent:e]; [_batterySaver setHeld:NO reason:@"key"]; p = [self tk_offerHardwareReturn:p down:NO]; if (p.count) [self postKeys:p down:NO]; }
++- (void)pressesCancelled:(NSSet<UIPress *> *)p withEvent:(UIPressesEvent *)e { if (_touchControls.keyboardVisible) [super pressesCancelled:p withEvent:e]; [_batterySaver setHeld:NO reason:@"key"]; p = [self tk_offerHardwareReturn:p down:NO]; if (p.count) [self postKeys:p down:NO]; }
+ @end
+ 
+ @interface AKHostViewController : UIViewController
