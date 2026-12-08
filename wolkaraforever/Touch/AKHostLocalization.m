@@ -41,12 +41,19 @@ static NSString *AKStandaloneLanguageCode(void) {
     NSString *stored = [NSUserDefaults.standardUserDefaults stringForKey:AKAppLanguageDefaultsKey];
     if ([stored isEqual:@"de"]) return @"de";
     if ([stored isEqual:@"fr"]) return @"fr";
+    if ([stored.lowercaseString isEqual:@"zh-hant"]) return @"zh-Hant";
     if ([stored isEqual:@"en"]) return @"en";
     for (NSString *identifier in NSLocale.preferredLanguages) {
         NSString *primary = [[identifier stringByReplacingOccurrencesOfString:@"_" withString:@"-"]
             componentsSeparatedByString:@"-"].firstObject.lowercaseString;
         if ([primary isEqual:@"de"]) return @"de";
         if ([primary isEqual:@"fr"]) return @"fr";
+        if ([primary isEqual:@"zh"]) {
+            NSString *lower = [identifier stringByReplacingOccurrencesOfString:@"_" withString:@"-"].lowercaseString;
+            if ([lower containsString:@"-hant"] || [lower hasSuffix:@"-tw"] || [lower hasSuffix:@"-hk"] ||
+                [lower hasSuffix:@"-mo"]) return @"zh-Hant";
+            continue;
+        }
         if ([primary isEqual:@"en"]) return @"en";
     }
     return @"en";
