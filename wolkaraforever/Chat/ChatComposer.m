@@ -233,6 +233,10 @@ static unsigned short const AKChatKeyEscape = 53;
     NSString *_draftBeforeCapture;
     BOOL _provisional;
     BOOL _ownsChat;
+    // Personal build: this Open is for typing (openForTypingWithSource:), not for listening.
+    BOOL _typingOnly;
+    // Personal build: this session was opened by a hardware keyboard's Return.
+    BOOL _hardwareSession;
 }
 
 + (instancetype)shared {
@@ -388,6 +392,13 @@ static unsigned short const AKChatKeyEscape = 53;
     }
     _ownsChat = YES;
     _draftBeforeCapture = self.draft;
+    _hardwareSession = _typingOnly;
+    if (_typingOnly) {
+        // Hardware keyboard: no capture is asked for, so nothing can listen or overwrite typing.
+        AKLog(@"chat-composer: opened for typing (hardware keyboard); no capture");
+        [self setState:self.draft.length ? AKChatComposerStateReady : AKChatComposerStateEditing];
+        return YES;
+    }
     [self setState:self.draft.length ? AKChatComposerStateReady : AKChatComposerStateListening];
     [self requestCapture:YES generation:generation];
     if (!_captureRequest && !_testOnlyCapture) {
@@ -398,6 +409,13 @@ static unsigned short const AKChatKeyEscape = 53;
         [self setState:self.draft.length ? AKChatComposerStateReady : AKChatComposerStateEditing];
     }
     return YES;
+}
+
+- (BOOL)openForTypingWithSource:(AKChatComposerSource)source {
+    _typingOnly = YES;
+    BOOL opened = [self openWithSource:source];
+    _typingOnly = NO;
+    return opened;
 }
 
 - (void)userChangedDraft:(NSString *)text {
@@ -558,7 +576,11 @@ static unsigned short const AKChatKeyEscape = 53;
         return;
     }
     // 5. Escape, exactly once, and only on a send this Composer may close.
-    if (_ownsChat) [target chatPostKey:AKChatKeyEscape characters:@"\x1b"];
+    // Personal build: not after a hardware keyboard's send. The game's Return already closed its
+    // chat box, so that Escape reached the world and opened the game menu.
+    if (_ownsChat && !_hardwareSession) [target chatPostKey:AKChatKeyEscape characters:@"\x1b"];
+    if (_hardwareSession) AKLog(@"chat-composer: hardware send: Return closed the chat; no Escape");
+    _hardwareSession = NO;
 
     AKLog(@"chat-composer: Send outcome=sent destination=%@ generation=%lu characters=%lu",
           destination.identifier ?: @"direct", (unsigned long)generation, (unsigned long)line.length);
@@ -607,6 +629,7 @@ static unsigned short const AKChatKeyEscape = 53;
         [self.target chatPostKey:AKChatKeyEscape characters:@"\x1b"];
         _ownsChat = NO;
     }
+    _hardwareSession = NO;
     if (clearDraft) { [self setDraft:@""]; _draftBeforeCapture = nil; }
     _provisional = NO;
     _problem = nil;

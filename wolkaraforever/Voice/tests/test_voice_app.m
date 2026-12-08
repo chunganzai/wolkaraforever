@@ -679,6 +679,18 @@ static void TestAudioSessionCoordinator(void) {
     // Nothing is claimed at the start, and push to talk is not active.
     CHECK((!coordinator.pushToTalkActive), @"push to talk is not active before anything asks");
 
+    // A running game may be interrupted before dictation has ever been used. The game lease must
+    // therefore begin observing immediately, then reactivate only when iPadOS says it may resume.
+    CHECK(([coordinator requestGamePlayback:@"the game begins before dictation"]), @"the game obtains playback before dictation");
+    NSString *beforeInterruptionEnd = coordinator.lastTransition;
+    [NSNotificationCenter.defaultCenter postNotificationName:AVAudioSessionInterruptionNotification
+                                                     object:nil
+                                                   userInfo:@{AVAudioSessionInterruptionTypeKey: @(AVAudioSessionInterruptionTypeEnded),
+                                                              AVAudioSessionInterruptionOptionKey: @(AVAudioSessionInterruptionOptionShouldResume)}];
+    Pump(0.2);
+    CHECK((![coordinator.lastTransition isEqualToString:beforeInterruptionEnd]), @"a resumable interruption reactivates the game lease");
+    CHECK(([session.category isEqualToString:AVAudioSessionCategoryPlayback]), @"the restored game session remains playback, got %@", session.category);
+
     // Taking the session for push to talk: PlayAndRecord with mixing, so the game keeps its
     // sound while the user talks. Record alone - which this shipped with - takes the output
     // away from the whole process, and the player heard the game go silent for the length of
@@ -1665,7 +1677,9 @@ static void TestVoiceScreens(UIWindow *window) {
     UILabel *mapping = (id)Find(settings.view, @"voice.mapping");
     CHECK((mapping.text.length > 0), @"and it says what is mapped, got nothing");
     CHECK((Find(settings.view, @"voice.map") != nil), @"and it has the Map button");
-    CHECK((Find(settings.view, @"voice.test") != nil), @"and keeps the dictation test inside button configuration");
+    // One door to the dictation test: the home page's own row. The settings page used to keep a
+    // second one, which meant the same page was reachable from two places that could disagree.
+    CHECK((Find(settings.view, @"voice.test") == nil), @"and no second dictation test inside button configuration");
     // Disabled options are not actionable, but they remain readable: otherwise the page
     // looks broken before the player has found the master switch.
     for (NSString *key in @[@"mappingCard", @"modeCard", @"afterCard", @"wordsCard"]) {
