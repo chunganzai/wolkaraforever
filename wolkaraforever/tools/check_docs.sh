@@ -1,6 +1,6 @@
 #!/bin/bash
-# Check the fork's documentation: every relative link and image must resolve, and
-# every fork markdown file must be reachable from the documentation index.
+# Check the fork's documentation: every relative link, image and Markdown heading
+# anchor must resolve, and every image a page embeds must exist.
 #
 # Usage: wolkaraforever/tools/check_docs.sh
 #
@@ -9,7 +9,9 @@
 # checked. Exit status is non-zero if any link or reference does not resolve.
 set -euo pipefail
 cd "$(dirname "$0")/../.." || exit 2
-exec python3 - "$@" <<'PY'
+# No `exec`: this used to replace the shell with python, so the trailing
+# check_agent_docs.sh never ran and CI never noticed a stale docs/agent catalog.
+python3 - "$@" <<'PY'
 import os
 import re
 import sys
