@@ -1,10 +1,11 @@
 # Github catalog
 
-> Verified: 2026-11-19 · Source: `bf2eaa6` · Proof: SHA-256 of each tracked file
+> Verified: 2026-12-28 · Source: `128288c` · Proof: SHA-256 of each tracked file
 
 | Path | Folder | Type | Purpose | Contents/function | Dependencies | Human-doc impact | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| .github/CODEOWNERS | .github | repository file | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:ad30b4a9dddd9cbf3b2556cce39ca3a22f029ee10fe687e6889339cbb56f0be5`; `bf2eaa6`; 2026-11-19 |
-| .github/copilot-instructions.md | .github | documentation | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:96dfc4b128881753e7d54d55d4adca09b633b04d8a4002eb15503cedf6e7b2e2`; `bf2eaa6`; 2026-11-19 |
-| .github/pull_request_template.md | .github | documentation | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:14dc9d712ed6d45ba781f43a42de587d3de470c94a29907f4adf59a85764d453`; `bf2eaa6`; 2026-11-19 |
-| .github/workflows/release.yml | .github/workflows | configuration | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:654f9b0ff2522320a8384be0d7a25f40272c6173361039a1a0a043bf2ecf4180`; `bf2eaa6`; 2026-11-19 |
+| .github/CODEOWNERS | .github | repository file | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:ad30b4a9dddd9cbf3b2556cce39ca3a22f029ee10fe687e6889339cbb56f0be5`; `128288c`; 2026-12-28 |
+| .github/copilot-instructions.md | .github | documentation | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:703224ed1b82a7486026c591133fffdf4c99df2f73962dab346b3ec27eec6901`; `128288c`; 2026-12-28 |
+| .github/pull_request_template.md | .github | documentation | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:14dc9d712ed6d45ba781f43a42de587d3de470c94a29907f4adf59a85764d453`; `128288c`; 2026-12-28 |
+| .github/workflows/ci.yml | .github/workflows | configuration | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:de33ea7f6b52197ed70372bc9e13261a440dd30c606a6e1b8249442d16b888b4`; `128288c`; 2026-12-28 |
+| .github/workflows/validate.yml | .github/workflows | configuration | Repository automation or governance configuration | Controls review, ownership, or release workflow | GitHub and repository policy | None | `sha256:2fa69c30680c3f6e91324e304bf79ba07aedae25859001c3707ce72fb107402b`; `128288c`; 2026-12-28 |

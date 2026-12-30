@@ -1,10 +1,16 @@
 # Security and policy
 
-> Verified: 2026-11-13 · Source: `3c33543` · Proof: repository policy and security scope
+> Verified: 2026-11-21 · Source: `8375cbb` · Proof: repository policy and security scope
 
 Never commit game data, signing material, provisioning profiles, credentials, pairing records, device identifiers, logs, captures, or generated validation reports. The original executable is never patched or re-signed. Do not add gameplay automation, anti-cheat or license workarounds, post-entry debugger attachment, or application-memory inspection beyond loading and verification.
 
 Developer service, Local signing, and External JIT have separate executable-memory boundaries. Review an execution-mode change against its owning source, tests, and [Security](../../SECURITY.md).
+
+Patch 0094 removes the upstream allocator's opt-in heap-byte trace from the prepared product.
+Allocator forwarding remains enabled; `test_operator_new_privacy.sh` verifies the binary has
+no memory-read diagnostic imports and retains the upstream allocator contract under UBSan
+even with the retired trace environment variable set. Never enable heap inspection against
+an imported application.
 
 ## Experimental browser sign-in
 

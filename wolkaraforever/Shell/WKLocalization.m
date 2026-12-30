@@ -36,11 +36,14 @@ NSString *const WKAppLanguageDefaultsKey = @"WolkaraForeverAppLanguage";
 static NSString *const WKLanguageEnglish = @"en";
 static NSString *const WKLanguageGerman = @"de";
 static NSString *const WKLanguageFrench = @"fr";
+// Personal build: Traditional Chinese. Matched from zh-Hant, zh-TW, zh-HK and zh-MO only;
+// Simplified Chinese has no table here and falls through like any unsupported language.
+static NSString *const WKLanguageChineseTraditional = @"zh-Hant";
 
 static NSArray<NSString *> *WKSupportedLanguageCodes(void) {
     static NSArray<NSString *> *codes;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ codes = @[WKLanguageEnglish, WKLanguageGerman, WKLanguageFrench]; });
+    dispatch_once(&once, ^{ codes = @[WKLanguageEnglish, WKLanguageGerman, WKLanguageFrench, WKLanguageChineseTraditional]; });
     return codes;
 }
 
@@ -159,6 +162,12 @@ static NSBundle *WKResourceBundleOverride;
     // reach this method.
     NSString *normalised = [identifier stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
     NSString *primary = [normalised componentsSeparatedByString:@"-"].firstObject.lowercaseString;
+    if ([primary isEqual:@"zh"]) {
+        NSString *lower = normalised.lowercaseString;
+        if ([lower containsString:@"-hant"] || [lower hasSuffix:@"-tw"] || [lower hasSuffix:@"-hk"] ||
+            [lower hasSuffix:@"-mo"]) return WKLanguageChineseTraditional;
+        return nil;
+    }
     return [WKSupportedLanguageCodes() containsObject:primary] ? primary : nil;
 }
 
@@ -169,6 +178,7 @@ static NSBundle *WKResourceBundleOverride;
         NSString *code = [self matchedCodeForLanguageIdentifier:identifier];
         if ([code isEqual:WKLanguageGerman]) return WKAppLanguageGerman;
         if ([code isEqual:WKLanguageFrench]) return WKAppLanguageFrench;
+        if ([code isEqual:WKLanguageChineseTraditional]) return WKAppLanguageChineseTraditional;
         if ([code isEqual:WKLanguageEnglish]) return WKAppLanguageEnglish;
     }
     // No supported language anywhere in the list: English, the language every build is
@@ -179,6 +189,7 @@ static NSBundle *WKResourceBundleOverride;
 + (NSString *)codeForLanguage:(WKAppLanguage)language {
     if (language == WKAppLanguageGerman) return WKLanguageGerman;
     if (language == WKAppLanguageFrench) return WKLanguageFrench;
+    if (language == WKAppLanguageChineseTraditional) return WKLanguageChineseTraditional;
     return WKLanguageEnglish;
 }
 
@@ -186,6 +197,7 @@ static NSBundle *WKResourceBundleOverride;
     switch (language) {
     case WKAppLanguageGerman: return WKLanguageGerman;
     case WKAppLanguageFrench: return WKLanguageFrench;
+    case WKAppLanguageChineseTraditional: return WKLanguageChineseTraditional;
     case WKAppLanguageEnglish: return WKLanguageEnglish;
     case WKAppLanguageSystem: default: return @"system";
     }
@@ -197,12 +209,13 @@ static NSBundle *WKResourceBundleOverride;
     if ([text isEqual:WKLanguageEnglish]) return WKAppLanguageEnglish;
     if ([text isEqual:WKLanguageGerman]) return WKAppLanguageGerman;
     if ([text isEqual:WKLanguageFrench]) return WKAppLanguageFrench;
+    if ([text isEqual:WKLanguageChineseTraditional.lowercaseString]) return WKAppLanguageChineseTraditional;
     // Includes "system", and anything a hand-edited config file invented.
     return WKAppLanguageSystem;
 }
 
 + (NSArray<NSNumber *> *)choices {
-    return @[@(WKAppLanguageEnglish), @(WKAppLanguageFrench), @(WKAppLanguageGerman), @(WKAppLanguageSystem)];
+    return @[@(WKAppLanguageEnglish), @(WKAppLanguageFrench), @(WKAppLanguageGerman), @(WKAppLanguageChineseTraditional), @(WKAppLanguageSystem)];
 }
 
 - (WKAppLanguage)resolvedLanguage {
@@ -215,7 +228,8 @@ static NSBundle *WKResourceBundleOverride;
 - (NSLocale *)locale {
     return [NSLocale localeWithLocaleIdentifier:
         self.resolvedLanguage == WKAppLanguageGerman ? @"de_DE"
-        : self.resolvedLanguage == WKAppLanguageFrench ? @"fr_FR" : @"en_GB"];
+        : self.resolvedLanguage == WKAppLanguageFrench ? @"fr_FR"
+        : self.resolvedLanguage == WKAppLanguageChineseTraditional ? @"zh_TW" : @"en_GB"];
 }
 
 - (NSString *)resolvedLanguageName {
@@ -225,6 +239,7 @@ static NSBundle *WKResourceBundleOverride;
 + (NSString *)nativeNameForLanguage:(WKAppLanguage)language {
     if (language == WKAppLanguageGerman) return @"Deutsch";
     if (language == WKAppLanguageFrench) return @"Français";
+    if (language == WKAppLanguageChineseTraditional) return @"繁體中文";
     return @"English";
 }
 
