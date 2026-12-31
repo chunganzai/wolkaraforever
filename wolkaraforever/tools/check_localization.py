@@ -31,6 +31,7 @@ TABLES = {
     "en": ROOT / "wolkaraforever/Shell/en.lproj/Localizable.strings",
     "de": ROOT / "wolkaraforever/Shell/de.lproj/Localizable.strings",
     "fr": ROOT / "wolkaraforever/Shell/fr.lproj/Localizable.strings",
+    "zh-Hant": ROOT / "wolkaraforever/Shell/zh-Hant.lproj/Localizable.strings",
 }
 # Where product code lives.  platform/ is upstream's and is checked byte-for-byte by
 # check_layers.sh; the tables are ours alone.

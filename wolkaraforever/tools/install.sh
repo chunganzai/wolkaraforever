@@ -4,7 +4,10 @@
 #   0. guard     refuse to install while the game is running
 #   1. prepare   platform/ + patches + overlay -> build/platform
 #   2. build     through the platform's own install script
-#   3. enroll    the platform's own enroll.sh, which the install prints as its next step
+#   3. after     after_install.sh takes only the chosen execution mode's own step: Local signing
+#                checks the page container; External JIT and an unchosen mode do nothing; and
+#                Developer service is never enrolled by an install (no USB enrollment)
+#
 #   4. verify    the app really is on the device afterwards
 #   5. home      relaunch the normal WolkaraForever launcher and prove it reached home
 #
@@ -144,10 +147,10 @@ wolkaraforever/tools/prepare.sh
 
 cd build/platform
 
-# The platform installer and enrollment helper invoke xcrun themselves. Put a
-# bounded devicectl shim in front of them so a locked iPad cannot strand the app
-# on an enrollment status screen indefinitely. Xcode and every non-device
-# command still execute through the real xcrun unchanged.
+# The platform installer invokes xcrun itself. Put a bounded devicectl shim in
+# front of it so a locked iPad cannot strand the app on a development status
+# screen indefinitely. Xcode and every non-device command still execute through
+# the real xcrun unchanged.
 if [ "$build_only" != 1 ]; then
     device_shim=$(mktemp -d -t wolkaraforever-device-timeout)
     ln -s "$ROOT/wolkaraforever/tools/xcrun_device_timeout.sh" "$device_shim/xcrun"
@@ -227,7 +230,42 @@ SHIM
     PATH="$destination_shim:$PATH"
     export PATH
 fi
-tools/install.sh ${args[@]+"${args[@]}"}
+# The platform installer correctly keeps the full xcodebuild transcript in
+# logs/install-*.log, but that made a normal device build look hung for minutes.
+# Relay its latest meaningful line at a bounded interval while it runs. This is
+# observation only: a slow or stuck build is never killed or otherwise repaired
+# here, and its complete transcript remains the platform's log.
+platform_install_with_progress() {
+    local pid log newest latest="" last=""
+    tools/install.sh ${args[@]+"${args[@]}"} &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 15
+        newest=""
+        for log in logs/install-*.log; do
+            [ -f "$log" ] || continue
+            [ -z "$newest" ] || [ "$log" -nt "$newest" ] || continue
+            newest=$log
+        done
+        if [ -z "$newest" ]; then
+            echo "   build still running; waiting for the platform build log"
+            continue
+        fi
+        latest=$(tail -n 1 "$newest" 2>/dev/null || true)
+        if [ -n "$latest" ] && [ "$latest" != "$last" ]; then
+            if [ "${#latest}" -gt 240 ]; then
+                echo "   build: ${latest:0:240}..."
+            else
+                echo "   build: $latest"
+            fi
+            last=$latest
+        else
+            echo "   build still running; latest output is in $newest"
+        fi
+    done
+    wait "$pid"
+}
+platform_install_with_progress
 
 # The platform-side pre-deployment gate checks this too.  Keep a second check
 # here so --build-only proves the exact artifact before anybody chooses to
@@ -248,9 +286,9 @@ NEXT
     exit 0
 fi
 
-# What happens after the install depends on the execution mode. Enrolling is
-# developer-service work and is wrong for the other two modes, so the decision lives in
-# one small script that a test can drive with stubs in front of it. See
+# What happens after the install depends on the execution mode. The decision lives in
+# one small script that a test can drive with stubs in front of it. Enrollment is never
+# an install step and no USB enrollment runs here. See
 # wolkaraforever/tools/after_install.sh.
 step "3/5 after the install (mode: ${TOLKARA_MODE:-none})"
 # $ROOT, from env.sh: this script has already cd'd into the prepared tree, so a relative
@@ -267,11 +305,10 @@ else
 fi
 
 step "5/5 return the normal launcher"
-# Enrollment deliberately uses development arguments and therefore displays a
-# status screen. It is never an acceptable final state for an install. This
-# launch replaces only that temporary process: the live-game guard ran before
-# the install, and a failure here is reported as a failed install rather than a
-# misleading successful install with a broken-looking iPad.
+# A development-argument launch (status screen) is never an acceptable final state
+# for an install. This launch replaces only that temporary process: the live-game
+# guard ran before the install, and a failure here is reported as a failed install
+# rather than a misleading successful install with a broken-looking iPad.
 if ! xcrun devicectl device process launch --terminate-existing --device "$DEVICE" "$bundle"; then
     echo "install: the app was installed but could not be returned to its normal launcher." >&2
     echo "         Unlock the iPad, then run: wolkaraforever/tools/pilot.sh launch" >&2
