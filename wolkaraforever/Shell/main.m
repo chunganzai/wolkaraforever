@@ -8,11 +8,14 @@
 // SFSpeechRecognizer, because the speech permission is asked for here beside the microphone:
 // iPadOS lists a privacy row in Settings only after the app has asked for it once.
 #import <Speech/Speech.h>
+#import "ShortGamePath.h"
 #import "AppLibrary.h"
+#import "CodeSize.h"
 #import "Diagnostics.h"
 #import "DiagnosticsViewController.h"
 #import "ExecutionMode.h"
 #import "ExternalJITDiagnostics.h"
+#import "HostLifetimeDiagnostics.h"
 #import "LibraryViewController.h"
 #import "../Controller/ControllerInspector.h"
 #import "../Controller/ControllerWindow.h"
@@ -23,17 +26,26 @@
 // The bounded record of the keyboard/dictation feature, in one vocabulary. See the header for
 // what may and may not appear in it.
 #import "../Voice/KeyboardDictationEvents.h"
+#import "../WoW/TouchContract.h"
+#import "../WoW/InterfaceMode.h"
 #import "../WoW/CASC.h"
+#import "../WoW/BattleNetSavedPassword.h"
 #import "../WoW/BattleNetSession.h"
 #import "../WoW/WoWViewController.h"
+#import "../WoW/BatterySaverPolicy.h"
 #import "LaunchProgressView.h"
 #import "NativeGuest.h"
+#import "NativeCodeMemory.h"
 #import "SignedFileProbe.h"
 #import "StartupActivity.h"
 #import "WolkaraForeverConfig.h"
 #import "WolkaraForeverLog.h"
+#import "GuestLogRotation.h"
+#import "ProcessEnd.h"
+#import "../../runtime/ProcessEnd.h"
 #import "WolkaraForeverTheme.h"
 #import "WKLocalization.h"
+#import "TKZhHant.h"
 // Why the developer service refused, in the layer's own vocabulary. The sentence
 // is localized below; the layer's English text is only the fallback for a key the
 // tables do not carry yet.
@@ -41,7 +53,6 @@
 // The checks the app can run on itself, on a device, for the two things a script cannot do:
 // press a pad button and speak. See SelfTest.h.
 #import "SelfTest.h"
-#import "../Cloud/SteamCloudCoordinator.h"
 #include "HostDiagnostics.h"
 #include <errno.h>
 #include <mach/mach_time.h>
@@ -95,17 +106,15 @@ static NSString *const AKChatComposerEnabledDefaultsKey = @"AKChatComposerEnable
 @property(nonatomic, strong) TKWoWViewController *wowController;
 @property(nonatomic, strong) TKAppLibrary *library;
 @property(nonatomic, strong, nullable) TKApp *launchingApp;
-@property(nonatomic, strong) TKSteamCloudCoordinator *steamCloud;
-@property(nonatomic) BOOL cloudPrepared;
-@property(nonatomic) BOOL cloudPreparing;
-@property(nonatomic) BOOL cloudFullStartup;
-@property(nonatomic, strong) TKApp *cloudApp;
-@property(nonatomic, copy) NSString *cloudContainer;
 // The Composer's generation for the capture in flight: the answer to a request carries it back,
 // and the Composer drops anything older than the session it is showing.
 @property(nonatomic) NSUInteger chatComposerGeneration;
 // iPadOS allows one guest startup per process; some checks also end it.
 @property(nonatomic) BOOL sessionUsed;
+// The debugger can take time to prepare each page. Do not start a guest while
+// the background reservation owns the debugger exchange.
+@property(nonatomic) BOOL externalJITReservationInProgress;
+@property(nonatomic) BOOL startGuestAfterJITReservation;
 // A plain launch (library shown, no development arguments): a game that
 // closes cleanly ends the process so the next tap starts another app.
 @property(nonatomic) BOOL uiSession;
@@ -125,10 +134,23 @@ static NSString *const AKChatComposerEnabledDefaultsKey = @"AKChatComposerEnable
 // known applications and say where their files live under Documents. They
 // carry no code and no app data; the library adds a profile's app when its
 // files are present.
+// WolkaraForever does not offer Steam. Drop any profile that asks for a Steam
+// download or Steam Cloud sync, even if one is packaged into the app by mistake.
+static NSArray<NSDictionary *> *NonSteamProfiles(NSString *directory) {
+    NSMutableArray<NSDictionary *> *kept=[NSMutableArray array];
+    for (NSDictionary *profile in [TKAppLibrary profilesInDirectory:directory]) {
+        id download=profile[@"download"];
+        BOOL steamDownload=[download isKindOfClass:NSDictionary.class] &&
+            [download[@"service"] isEqual:@"steam"];
+        if (steamDownload || profile[@"steamCloud"]) continue;
+        [kept addObject:profile];
+    }
+    return kept;
+}
 static TKAppLibrary *OpenLibrary(void) {
     NSString *profiles=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Guest/Profiles"];
     NSString *storage=[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"Tolkara"];
-    return [[TKAppLibrary alloc] initWithDocuments:TKDocumentsPath(@"") storage:storage profiles:[TKAppLibrary profilesInDirectory:profiles]];
+    return [[TKAppLibrary alloc] initWithDocuments:TKDocumentsPath(@"") storage:storage profiles:NonSteamProfiles(profiles)];
 }
 // Starting apps needs compatibility
 // libraries built for the imported executables (tools/install.sh).
@@ -137,8 +159,14 @@ static BOOL CanStartApps(void) {
     NSString *support=[NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"libAKSupport.dylib"];
     return [NSFileManager.defaultManager fileExistsAtPath:support];
 }
-static void FlushSteamCloudAtExit(int code, void *context) {
-    if (!code) @autoreleasepool { [(__bridge TKSteamCloudCoordinator *)context flush]; }
+// A guest may call _exit(0), bypassing atexit. Retain the product's clean-session
+// marker on that path.
+static void GuestExitObserver(int code, void *context) {
+    (void)context;
+    if (code) return;
+    @autoreleasepool {
+        AKTouchCrashGuardEndSession();
+    }
 }
 static const char *ModeIdentifier(TKExecutionMode mode) { return (TKExecutionModeIdentifier(mode)?:@"none").UTF8String; }
 // Files shows the app's Documents under its bundle name (Tolkara or TolkaraDiagnostics).
@@ -156,7 +184,6 @@ static void PrepareLocalSigningFolder(void) {
         withIntermediateDirectories:YES attributes:nil error:NULL];
 }
 // JIT enabled from outside, or an arena its enabler left.
-static BOOL PreparedFromOutside(void) { return hd_may_run_unsigned_code() || ng_arena_reserved(); }
 
 // The execution modes as the chooser shows them. The identifiers, the saved setting and
 // every log line keep the platform's own English names (TKExecutionModeName), because they
@@ -276,13 +303,9 @@ static NSString *TKModeUnavailableText(TKExecutionMode mode) {
     (void)scene;
     return UISceneWindowingControlStyle.minimalStyle;
 }
-// An enabler attaches only briefly: take its arena now.
-- (void)reserveExecutableMemory {
-    // External JIT only: any other debugger stops at the request.
-    if(self.executionMode!=TKExecutionModeExternalJIT || !TKExecutionModeAvailable(self.executionMode,NULL) ||
-       ng_arena_reserved() || !hd_debugger_attached() || !CanStartApps()) return;
-    // Keep the exchange with the enabler: the guest's log does not exist yet, so
-    // nothing else records what was asked for and what came back.
+// Called on a background queue after UIKit has started.
+static void ReserveExternalJITArena(void) {
+    if (ng_arena_reserved() || !hd_debugger_attached() || !CanStartApps()) return;
     char *said=NULL; size_t length=0;
     FILE *exchange=open_memstream(&said,&length);
     bool reserved=ng_reserve_arena(exchange);
@@ -292,6 +315,44 @@ static NSString *TKModeUnavailableText(TKExecutionMode mode) {
         free(said);
     }
     WKLog("jit",@"an arena was %s at launch",reserved?"reserved":"not reserved");
+}
+// What the installed games need, twice over, so that one installed or updated later in this
+// session still fits. 0, for the usual size, when that is not known: other applications may
+// bring libraries or a code pool of their own.
+- (size_t)executableMemoryForInstalledGames {
+    uint64_t largest=0;
+    for (TKApp *app in self.library.apps) {
+        NSString *path=[self.library executablePathForApp:app error:nil];
+        uint64_t size=path ? tk_code_size(path.fileSystemRepresentation) : 0;
+        if (!size || ![app.profile hasPrefix:@"wow"] || app.codePool || app.libraries.count) return 0;
+        if (size>largest) largest=size;
+    }
+    const uint64_t step=16u*1024u*1024u;
+    if (!largest || largest>1024u*1024u*1024u) return 0;
+    return (size_t)((largest*2+step-1)/step*step);
+}
+- (void)reserveExecutableMemory {
+    if (self.externalJITReservationInProgress || self.sessionUsed ||
+        self.executionMode!=TKExecutionModeExternalJIT ||
+        !TKExecutionModeAvailable(self.executionMode,NULL) ||
+        ng_arena_reserved() || !hd_debugger_attached() || !CanStartApps()) return;
+    self.externalJITReservationInProgress=YES;
+    size_t request=[self executableMemoryForInstalledGames];
+    ng_set_arena_request(request);
+    WKLog("jit", @"preparing the External JIT arena in the background: %@",
+          request ? [NSString stringWithFormat:@"%zu MiB for the installed games",request>>20] : @"the usual size");
+    // Allow the scene to display its window before the debugger exchange.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,250*NSEC_PER_MSEC),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        ReserveExternalJITArena();
+        dispatch_async(dispatch_get_main_queue(),^{
+            self.externalJITReservationInProgress=NO;
+            if (self.startGuestAfterJITReservation) {
+                self.startGuestAfterJITReservation=NO;
+                [self performSelector:@selector(startGuest) withObject:nil afterDelay:0];
+            }
+        });
+    });
 }
 // The touch adapter posts this when it has created the game's own text view. That view
 // is the only thing dictation will type into, so it is registered here - where both the
@@ -331,7 +392,7 @@ static NSString *TKModeUnavailableText(TKExecutionMode mode) {
 - (void)closeAfterGuestRefusedToQuit:(NSNotification *)note {
     (void)note;
     WKLog("host", @"the user chose to leave the game; closing WolkaraForever after the countdown");
-    [self.steamCloud flush];
+    AKTouchCrashGuardEndSession();
     [self showClosingPage:WKLocalized(@"shell.leaving")];
 }
 
@@ -522,6 +583,7 @@ static NSString *AKAudioStateDescription(void) {
     [self askForTheMicrophoneOnce];
     [self askForSpeechOnce];
     [self reserveExecutableMemory];
+    WKHostLifetimeDiagnosticsCheckpoint(@"lifecycle-foreground");
     if (self.executionMode==TKExecutionModeExternalJIT) WKExternalJITDiagnosticsCheckpoint(@"lifecycle-foreground");
 }
 
@@ -537,6 +599,7 @@ static NSString *AKAudioStateDescription(void) {
 }
 
 - (void)leftTheForeground:(NSString *)why {
+    WKHostLifetimeDiagnosticsCheckpoint([@"lifecycle-" stringByAppendingString:why]);
     if (self.executionMode==TKExecutionModeExternalJIT)
         WKExternalJITDiagnosticsCheckpoint([@"lifecycle-" stringByAppendingString:why]);
     // The microphone is closed here, rather than left to the dictation's own background
@@ -561,6 +624,8 @@ static NSString *AKAudioStateDescription(void) {
 }
 - (void)receivedMemoryWarning:(NSNotification *)notification {
     (void)notification;
+    WKHostLifetimeDiagnosticsCheckpoint(@"memory-warning");
+    WKHostLifetimeDiagnosticsMemory(@"warning");
     if (self.executionMode==TKExecutionModeExternalJIT) {
         WKExternalJITDiagnosticsCheckpoint(@"memory-warning");
         WKExternalJITDiagnosticsMemory(@"warning");
@@ -695,6 +760,9 @@ static NSString *AKAudioStateDescription(void) {
             [NSBundle.mainBundle objectForInfoDictionaryKey:TKExecutionModePreselectionKey],&source);
     else { self.executionMode=TKExecutionModeNone;source=saveProblem; }
     self.executionModeSource=source;
+    // A mode selected after main (or while debugging) still needs the local ranges.
+    if (self.executionMode==TKExecutionModeLocalSigning || self.executionMode==TKExecutionModeDeveloperService)
+        nc_reserve_low_ranges();
     WKLog("host", @"execution mode=%s source=%@", ModeIdentifier(self.executionMode), source ?: @"none");
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(receivedMemoryWarning:)
         name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
@@ -702,7 +770,15 @@ static NSString *AKAudioStateDescription(void) {
     // can receive containers (tools/install.sh launches once if needed).
     if (self.executionMode==TKExecutionModeLocalSigning) PrepareLocalSigningFolder();
     self.window = [[AKControllerWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
-    [self reserveExecutableMemory];
+#if TARGET_OS_SIMULATOR
+    // Exercise the shipping presentation on a real scene, with no guest/library/provider
+    // preparation. The already scheduled self-test starts after this method returns.
+    if ([selfTest isEqualToString:AKSelfTestHostPresentation]) {
+        self.window.rootViewController = [self statusController];
+        [self.window makeKeyAndVisible];
+        return;
+    }
+#endif
     self.library = OpenLibrary();
 #if TOLKARA_INTEGRATED_AUTH
     (void)[TKEnrollmentImport prepare];
@@ -733,6 +809,7 @@ static NSString *AKAudioStateDescription(void) {
     BOOL homeSelfTest=[arguments containsObject:[@"--selftest=" stringByAppendingString:AKSelfTestRenderProfile]]
                    || [arguments containsObject:[@"--selftest=" stringByAppendingString:AKSelfTestLanguage]]
                    || [arguments containsObject:[@"--selftest=" stringByAppendingString:AKSelfTestAddonsPage]]
+                   || [arguments containsObject:[@"--selftest=" stringByAppendingString:AKSelfTestProvider]]
                    || [arguments containsObject:[@"--selftest=" stringByAppendingString:AKSelfTestControls]];
     for(NSUInteger i=1;i<arguments.count;i++) if(![arguments[i] hasPrefix:TKExecutionModeArgumentPrefix] &&
         ![arguments[i] isEqualToString:TKExecutionModeSaveArgument] &&
@@ -756,6 +833,7 @@ static NSString *AKAudioStateDescription(void) {
         self.navigation=[[UINavigationController alloc] initWithRootViewController:self.wowController];
         self.window.rootViewController=self.navigation;
         [self.window makeKeyAndVisible];
+        [self reserveExecutableMemory];
         if (previewAddons) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6*NSEC_PER_SEC)),
                                           dispatch_get_main_queue(), ^{ [weakSelf.wowController previewAddonBrowser]; });
         WKLog("ui", @"home: the launcher is up (mode=%s source=%@)",
@@ -770,6 +848,7 @@ static NSString *AKAudioStateDescription(void) {
     UIApplication.sharedApplication.idleTimerDisabled=YES;
     self.status.text = @"Preparing original guest executable…";
     [self.window makeKeyAndVisible];
+    [self reserveExecutableMemory];
     // Timer callout, not dispatch_async: the guest never returns from main(), and a
     // main-queue block that never returns would wedge the main dispatch queue.
     [self performSelector:@selector(startGuest) withObject:nil afterDelay:0];
@@ -777,7 +856,7 @@ static NSString *AKAudioStateDescription(void) {
 - (UIViewController *)statusController {
     UIViewController *controller = [UIViewController new];
     controller.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.status = [UILabel new];
+    self.status = [TKZhHantLabel new];
     self.status.numberOfLines = 0;
     self.status.font = [UIFont monospacedSystemFontOfSize:18 weight:UIFontWeightRegular];
     self.status.translatesAutoresizingMaskIntoConstraints = NO;
@@ -902,6 +981,10 @@ static NSString *AKAudioStateDescription(void) {
 }
 - (void)libraryViewController:(TKLibraryViewController *)controller startApp:(TKApp *)app {
     (void)controller;
+    if (self.externalJITReservationInProgress) {
+        [self alert:WKLocalized(@"shell.jit.title") message:WKLocalized(@"shell.preparingToRun")];
+        return;
+    }
     if (!CanStartApps()) {
         // A build with no compatibility libraries at all checks the loader only.
         [self libraryViewController:controller checkApp:app];
@@ -912,6 +995,15 @@ static NSString *AKAudioStateDescription(void) {
     if (!self.executionMode) { [self chooseExecutionMode:NO forApp:app]; return; }
     NSString *unavailable=nil;
     if (!TKExecutionModeAvailable(self.executionMode,&unavailable)) { [self alert:@"Execution Mode Unavailable" message:unavailable]; return; }
+    // Battery Saver's two choices apply to this launch and no other. The snapshot is taken
+    // here - immediately before a guest is started, in the one method every start goes
+    // through, including the execution-mode chooser's continuation - so a later change to the
+    // submenu waits for the next launch rather than resizing the session under the player.
+    AKBatterySaverCommitLaunchSnapshot();
+    WKLog("ui", @"battery saver: this launch is mode=%@ frame=%@ afk=%ld min",
+          AKBatterySaverLaunchEnabled()?@"on":@"off (full performance)",
+          AKBatterySaverFrameLimitStoredName(AKBatterySaverLaunchFrameLimit()),
+          (long)AKBatterySaverLaunchAFKMinutes());
     if (self.executionMode==TKExecutionModeLocalSigning) { [self launchLocalSigningApp:app]; return; }
     if (self.executionMode==TKExecutionModeExternalJIT) { [self launchExternalJITApp:app]; return; }
 #if TOLKARA_INTEGRATED_AUTH
@@ -1168,8 +1260,9 @@ static NSString *AKAudioStateDescription(void) {
         [self alert:WKLocalized(@"shell.cannotStart.title") message:error.localizedDescription];
         return;
     }
-    // Opened without JIT: say so; the session stays usable.
-    if(!PreparedFromOutside()) {
+    // Never enter the guest while the debugger exchange is still pending.
+    if(self.externalJITReservationInProgress || !ng_arena_reserved()) {
+        [self reserveExecutableMemory];
         [self alert:WKLocalized(@"shell.jit.title") message:WKLocalized(@"shell.jit.message")];
         return;
     }
@@ -1196,6 +1289,7 @@ static NSString *AKAudioStateDescription(void) {
 
 // Refuse a native startup before it begins; the runtime log says why.
 - (void)refuseNativeGame:(NSString *)reason {
+    WKGuestLogKeepPrevious(TKDocumentsPath(@"native-guest.log"), TKDocumentsPath(@"native-guest.previous.log"), NULL);
     FILE *log=fopen(TKDocumentsPath(@"native-guest.log").fileSystemRepresentation,"w");
     if (log) { fprintf(log,"[host] native startup refused: %s\n",reason.UTF8String); fclose(log); }
     self.status.text=reason;
@@ -1234,7 +1328,7 @@ static NSString *AKAudioStateDescription(void) {
     if (container) { if (![self forceExecutionMode:TKExecutionModeLocalSigning by:@"--signed-image"]) return; }
     TKApp *app=[self appFromArguments];
     if (!container && self.executionMode==TKExecutionModeLocalSigning) {
-        NSString *sha=app ? [self.library currentSHA256OfApp:app error:NULL] : nil;
+        NSString *sha=app ? [self.library currentSHA256OfApp:app error:NULL]: nil;
         container=TKLocalSigningFindContainer(NSHomeDirectory(),sha);
         if (!container) {
             PrepareLocalSigningFolder();
@@ -1343,7 +1437,15 @@ static NSString *AKAudioStateDescription(void) {
 }
 // container: Local signing's validated page container, or nil for the
 // Developer-service/debugger path. Callers choose it; this only applies it.
-- (void)resumeCloudPreparedNativeGame { [self runNativeGame:self.cloudFullStartup app:self.cloudApp container:self.cloudContainer]; }
+// Bound the host's final notification, preferences sync and stdio flush. The
+// runtime's exit() route can run guest destructors, which is not safe for this
+// screen; retain the product's _exit path once its own cleanup has run.
+static void EndClosingProcess(void) __attribute__((noreturn));
+static void EndClosingProcess(void) {
+    pe_deadline(0, 3);
+    WKEndProcess(0);
+}
+
 // The page a session ends on, and the countdown before WolkaraForever takes itself away.
 //
 // One guest per process, so after the game ends this process can never start another; the
@@ -1351,6 +1453,8 @@ static NSString *AKAudioStateDescription(void) {
 // the guest left behind, with the mark and the number falling, is the whole point: the app
 // leaves by itself and the user is told what to do rather than left on a launcher whose Play
 // does nothing.
+// Every way out of this page uses bounded host cleanup, never exit(): after a game has run,
+// exit() runs the game's static destructors while its threads are alive, and one of them aborts.
 - (void)showClosingPage:(NSString *)reason {
     static UIWindow *closing;
     if (closing) return;
@@ -1359,38 +1463,40 @@ static NSString *AKAudioStateDescription(void) {
         for (UIScene *candidate in UIApplication.sharedApplication.connectedScenes)
             if ([candidate isKindOfClass:UIWindowScene.class]) { scene=(UIWindowScene *)candidate; break; }
     }
-    if (!scene) { exit(0); }
+    if (!scene) { EndClosingProcess(); }
     closing = [[UIWindow alloc] initWithWindowScene:scene];
     closing.windowLevel = UIWindowLevelAlert + 1;
     UIView *root = [UIView new];
     root.backgroundColor = [UIColor colorWithRed:0.025 green:0.045 blue:0.075 alpha:1];
     closing.rootViewController = [UIViewController new];
     closing.rootViewController.view.backgroundColor = root.backgroundColor;
+    BOOL compactClosing = self.window.bounds.size.height < 600;
 
     UIImage *mark = [UIImage imageNamed:@"WolkaraForeverLogo"];
     UIImageView *logo = [[UIImageView alloc] initWithImage:mark];
     logo.contentMode = UIViewContentModeScaleAspectFit;
     logo.accessibilityLabel = @"WolkaraForever";
+    logo.accessibilityIdentifier = @"wolkaraforever.closing.mark";
 
     UILabel *title = [UILabel new];
     title.text = reason;
     title.numberOfLines = 0;
     title.textAlignment = NSTextAlignmentCenter;
     title.textColor = UIColor.whiteColor;
-    title.font = [UIFont systemFontOfSize:28 weight:UIFontWeightBold];
+    title.font = [UIFont systemFontOfSize:compactClosing ? 20 : 28 weight:UIFontWeightBold];
 
     UILabel *instructions = [UILabel new];
     instructions.text = WKLocalized(@"shell.closing.instructions");
     instructions.numberOfLines = 0;
     instructions.textAlignment = NSTextAlignmentCenter;
     instructions.textColor = [UIColor colorWithRed:0.66 green:0.72 blue:0.78 alpha:1];
-    instructions.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    instructions.font = [UIFont systemFontOfSize:compactClosing ? 15 : 17 weight:UIFontWeightRegular];
 
     UILabel *countdown = [UILabel new];
     countdown.text = @"5";
     countdown.textAlignment = NSTextAlignmentCenter;
     countdown.textColor = [UIColor colorWithRed:0.88 green:0.73 blue:0.43 alpha:1];
-    countdown.font = [UIFont systemFontOfSize:96 weight:UIFontWeightThin];
+    countdown.font = [UIFont systemFontOfSize:compactClosing ? 64 : 96 weight:UIFontWeightThin];
     countdown.accessibilityIdentifier = @"wolkaraforever.closing.countdown";
 
     // The countdown is the way out; this is the way out when the countdown cannot
@@ -1408,26 +1514,46 @@ static NSString *AKAudioStateDescription(void) {
     [closeNow addAction:[UIAction actionWithHandler:^(__kindof UIAction *action) {
         (void)action;
         WKLog("host", @"closing now: the user pressed Close WolkaraForever");
-        exit(0);
+        EndClosingProcess();
     }] forControlEvents:UIControlEventTouchUpInside];
 
-    UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[logo, title, instructions, countdown, closeNow]];
-    column.axis = UILayoutConstraintAxisVertical;
+    // A landscape phone cannot fit the tall iPad column. Keep the mark/countdown
+    // beside the text and action, leaving Close reachable even with large text.
+    UIStackView *column;
+    if (compactClosing) {
+        UIStackView *symbol = [[UIStackView alloc] initWithArrangedSubviews:@[logo, countdown]];
+        symbol.axis = UILayoutConstraintAxisVertical;
+        symbol.alignment = UIStackViewAlignmentCenter;
+        symbol.spacing = 8;
+        [symbol.widthAnchor constraintEqualToConstant:96].active = YES;
+        UIStackView *details = [[UIStackView alloc] initWithArrangedSubviews:@[title, instructions, closeNow]];
+        details.axis = UILayoutConstraintAxisVertical;
+        details.alignment = UIStackViewAlignmentFill;
+        details.spacing = 12;
+        column = [[UIStackView alloc] initWithArrangedSubviews:@[symbol, details]];
+        column.axis = UILayoutConstraintAxisHorizontal;
+    } else {
+        column = [[UIStackView alloc] initWithArrangedSubviews:@[logo, title, instructions, countdown, closeNow]];
+        column.axis = UILayoutConstraintAxisVertical;
+    }
     column.alignment = UIStackViewAlignmentCenter;
     column.spacing = 24;
     column.translatesAutoresizingMaskIntoConstraints = NO;
     [closing.rootViewController.view addSubview:column];
-    NSLayoutConstraint *logoHeight = [logo.heightAnchor constraintEqualToConstant:120];
+    NSLayoutConstraint *logoHeight = [logo.heightAnchor constraintEqualToConstant:compactClosing ? 64 : 120];
     logoHeight.priority = 999;
     [NSLayoutConstraint activateConstraints:@[
         [column.centerYAnchor constraintEqualToAnchor:closing.rootViewController.view.centerYAnchor],
+        [column.topAnchor constraintGreaterThanOrEqualToAnchor:closing.rootViewController.view.safeAreaLayoutGuide.topAnchor constant:16],
+        [column.bottomAnchor constraintLessThanOrEqualToAnchor:closing.rootViewController.view.safeAreaLayoutGuide.bottomAnchor constant:-16],
         [column.leadingAnchor constraintGreaterThanOrEqualToAnchor:closing.rootViewController.view.safeAreaLayoutGuide.leadingAnchor constant:32],
         [column.trailingAnchor constraintLessThanOrEqualToAnchor:closing.rootViewController.view.safeAreaLayoutGuide.trailingAnchor constant:-32],
-        [column.widthAnchor constraintLessThanOrEqualToConstant:560],
-        [logo.widthAnchor constraintEqualToAnchor:column.widthAnchor],
+        [column.widthAnchor constraintLessThanOrEqualToConstant:compactClosing ? 760 : 560],
+        compactClosing ? [logo.widthAnchor constraintEqualToConstant:88] : [logo.widthAnchor constraintEqualToAnchor:column.widthAnchor],
         logoHeight,
-        [instructions.widthAnchor constraintEqualToAnchor:column.widthAnchor],
+        [closeNow.heightAnchor constraintGreaterThanOrEqualToConstant:44],
     ]];
+    if (!compactClosing) [instructions.widthAnchor constraintEqualToAnchor:column.widthAnchor].active = YES;
     [closing makeKeyAndVisible];
     WKLog("host", @"%@; closing in 5", reason);
 
@@ -1436,7 +1562,7 @@ static NSString *AKAudioStateDescription(void) {
         remaining--;
         countdown.text = [NSString stringWithFormat:@"%ld", (long)MAX(remaining, 0)];
         WKLog("host", @"closing in %ld", (long)MAX(remaining, 0));
-        if (remaining <= 0) { [timer invalidate]; exit(0); }
+        if (remaining <= 0) { [timer invalidate]; EndClosingProcess(); }
     }];
     [NSRunLoop.mainRunLoop addTimer:ticker forMode:NSRunLoopCommonModes];
 }
@@ -1450,33 +1576,31 @@ static NSString *AKAudioStateDescription(void) {
     [self showClosingPage:WKLocalized(@"shell.didNotStart")];
 }
 - (void)runNativeGame:(BOOL)fullStartup app:(TKApp *)app container:(NSString *)container {
-    if (!self.cloudPrepared && [TKSteamCloudCoordinator configuredProfile:app.profile documents:TKDocumentsPath(@"")]) {
-        if(self.cloudPreparing)return;self.cloudPreparing=YES;
-        self.cloudFullStartup=fullStartup;self.cloudApp=app;self.cloudContainer=container;
-        self.steamCloud=[[TKSteamCloudCoordinator alloc] initWithProfile:app.profile documents:TKDocumentsPath(@"")];
-        self.status.text=WKLocalized(@"shell.cloudSync");
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            NSError *error=nil;NSString *report=nil;BOOL ready=[self.steamCloud prepareWithReport:&report error:&error];
-            dispatch_async(dispatch_get_main_queue(),^{
-                self.cloudPreparing=NO;
-                if(!ready) { self.status.text=report?:WKLocalizedFormat(@"shell.cloudFailed",error.domain,(long)error.code,app.profile);[self showStartStopped];return; }
-                self.cloudPrepared=YES;[self.steamCloud startPeriodicSync];
-                ng_set_exit_observer(FlushSteamCloudAtExit,(__bridge void *)self.steamCloud);
-                // The guest enters from a timer callout, after this dispatch block returns.
-                [self performSelector:@selector(resumeCloudPreparedNativeGame) withObject:nil afterDelay:0];
-            });
-        });return;
-    }
     NSArray<NSString *> *arguments=NSProcessInfo.processInfo.arguments;
     BOOL externalJIT = !container && self.executionMode==TKExecutionModeExternalJIT;
+    if (externalJIT && (self.externalJITReservationInProgress || !ng_arena_reserved())) {
+        [self refuseNativeGame:WKLocalized(@"shell.jit.message")];
+        [self showStartStopped];
+        return;
+    }
+    WKHostLifetimeDiagnosticsBegin(self.executionModeSource);
+    WKHostLifetimeDiagnosticsCheckpoint(@"native-startup-entered");
+    WKHostLifetimeDiagnosticsMemory(@"native-startup-entered");
     if (externalJIT) {
         WKExternalJITDiagnosticsCheckpoint(@"native-startup-entered");
         WKExternalJITDiagnosticsMemory(@"native-startup-entered");
     }
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     NSString *logPath = TKDocumentsPath(@"native-guest.log");
+    // The previous session's log is kept beside the new one, so a crash or a freeze can still be read
+    // after the next start: one generation, moved (never copied) before the new log is opened.
+    NSString *rotationProblem = nil;
+    WKGuestLogKeep kept = WKGuestLogKeepPrevious(logPath, TKDocumentsPath(@"native-guest.previous.log"), &rotationProblem);
     FILE *log = fopen(logPath.fileSystemRepresentation, "w");
     if (!log) { self.status.text = WKLocalized(@"shell.logUnavailable"); [self showStartStopped]; return; }
+    if (kept == WKGuestLogKeepMoved) fprintf(log, "[host] previous session's log: moved to native-guest.previous.log\n");
+    else if (kept == WKGuestLogKeepNothing) fprintf(log, "[host] previous session's log: none\n");
+    else fprintf(log, "[host] previous session's log: not kept (%s)\n", rotationProblem.UTF8String ?: "unknown error");
     setvbuf(log, NULL, _IOLBF, 0);
     dup2(fileno(log), STDERR_FILENO);
     dup2(fileno(log), STDOUT_FILENO);
@@ -1503,6 +1627,26 @@ static NSString *AKAudioStateDescription(void) {
     [self startStartupActivityInFolder:directory];
     if (chdir(directory.fileSystemRepresentation)) fprintf(log,"[host] app working directory failed: %s\n",strerror(errno));
     else fprintf(log,"[host] app working directory=%s\n",directory.fileSystemRepresentation);
+    // The game is told the shorter of two names for that same folder; everything the host itself
+    // reads keeps the plain one. See ShortGamePath.h.
+    NSString *note=nil, *presented=TKShortGameDirectory(directory,&note);
+    fprintf(log,"[host] game folder path is %lu long: %s\n",(unsigned long)directory.length,note.UTF8String ?: "-");
+    if (![presented isEqual:directory] && [path hasPrefix:[directory stringByAppendingString:@"/"]]) {
+        path=[presented stringByAppendingString:[path substringFromIndex:directory.length]];
+        TKPresentGameDirectory(presented);
+        fprintf(log,"[host] presented to the game as %s\n",presented.fileSystemRepresentation);
+    }
+    // iPad touch only: TouchPlay's button list, read once for this game from the game folder (the
+    // working directory just entered). Without it the game still plays, with plain 1.0.8 taps, and
+    // the player is told once how to get the buttons. The guest's own copy of the reader reads the
+    // same file from the working directory; nothing else here depends on the result.
+    if (AKInterfaceModeIsTouchPlay()) {
+        AKTouchContract *touchContract=AKTouchContractLoadForGame([NSURL fileURLWithPath:directory isDirectory:YES],^(NSString *key){
+            self.status.text=WKLocalized(@"touch.contract.missing");
+            fprintf(log,"[host] touch contract: none usable in %s; plain taps (%s)\n",directory.fileSystemRepresentation,key.UTF8String);
+        });
+        if (touchContract) fprintf(log,"[host] touch contract: %lu areas, hold %.2f s, %s-handed\n",(unsigned long)touchContract.areas.count,touchContract.holdSeconds,touchContract.leftHanded?"left":"right");
+    }
     // A profile's caseAliases: folders the application names in another case
     // than its installer wrote them, which only macOS's file system ignores.
     for (NSString *line in [self.library linkCaseAliasesForApp:app]) fprintf(log,"[host] %s\n",line.UTF8String);
@@ -1581,11 +1725,25 @@ static NSString *AKAudioStateDescription(void) {
     // launch before entering native code, then consume the marker it produces.
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WolkaraForever.GuestFailure.DamagedInstallation"];
     [NSUserDefaults.standardUserDefaults removeObjectForKey:@"WolkaraForever.GuestAlert.Last"];
+    // Network health is explicitly armed from Game Settings Manager for this one launch. Consume
+    // it before guest entry so an interrupted launch cannot leave diagnostics on next time.
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    BOOL networkHealth=[defaults boolForKey:@"WolkaraForever.NetworkHealth.NextLaunch"];
+    [defaults removeObjectForKey:@"WolkaraForever.NetworkHealth.NextLaunch"];
+    ng_set_network_health(networkHealth);
+    if(networkHealth) fprintf(log,"[host] network health: anonymous TCP counters enabled for this launch\n");
+    AKTouchCrashGuardBeginSession();
+    ng_set_exit_observer(GuestExitObserver, NULL);
     BOOL ok = ng_initialize(path.fileSystemRepresentation, NSBundle.mainBundle.privateFrameworksPath.fileSystemRepresentation, map.fileSystemRepresentation, log, fullStartup);
+    int guestCode=0;
+    BOOL guestClosed=fullStartup && ng_main_returned(&guestCode);
+    if (ok || guestClosed) AKTouchCrashGuardEndSession(); else AKTouchCrashGuardAbandonSession();
     [TKBattleNetSession gameEnded];
+    WKHostLifetimeDiagnosticsMemory(@"native-return");
+    WKHostLifetimeDiagnosticsFinish(ok);
     if (externalJIT) {
         WKExternalJITDiagnosticsMemory(@"native-return");
-        WKExternalJITDiagnosticsFinish(ok);
+        WKExternalJITDiagnosticsFinish(ok, guestClosed, guestCode);
     }
     NSString *guestDamage=[NSUserDefaults.standardUserDefaults stringForKey:@"WolkaraForever.GuestFailure.DamagedInstallation"];
     NSString *guestAlert=[NSUserDefaults.standardUserDefaults stringForKey:@"WolkaraForever.GuestAlert.Last"];
@@ -1604,28 +1762,22 @@ static NSString *AKAudioStateDescription(void) {
     }
     // The outcome as the host saw it (tools/run.sh requires "returned").
     fprintf(log,"[host] native %s %s\n",fullStartup?"startup":"first initializer",ok?"returned":"stopped"); fflush(log);
-    self.status.text = ok ? (fullStartup ? [app.name stringByAppendingString:WKLocalized(@"shell.closed")] : WKLocalized(@"shell.firstInitializer")) : WKLocalized(@"shell.nativeStopped");
+    if (guestClosed) fprintf(log,"[host] guest main returned code %d\n",guestCode);
+    self.status.text = guestClosed ? [app.name stringByAppendingString:WKLocalized(@"shell.closed")] :
+                       ok ? WKLocalized(@"shell.firstInitializer") : WKLocalized(@"shell.nativeStopped");
     [self showStartStopped];
-    if (ok && fullStartup) [self.wowController finishStartupWithMessage:WKLocalized(@"shell.sessionEnded") failed:NO];
-    // One guest per process: a full startup, whether it ran or not, means Play
-    // cannot work again here. Say so on the home page as well, so the close
-    // action exists even if the closing page cannot appear.
+    if (guestClosed) [self.wowController finishStartupWithMessage:WKLocalized(@"shell.sessionEnded") failed:NO];
+    // Whether the game returned or never entered, one full attempt consumes this
+    // process. A nonzero main return is still a game exit, not a failure to enter.
     if (fullStartup)
-        [self endSession:ok?WKLocalized(@"shell.session.gameClosed"):
+        [self endSession:guestClosed?WKLocalized(@"shell.session.gameClosed"):
             WKLocalized(@"shell.session.didNotStart")];
-    // One guest per process, and the guest has now ended: whatever the outcome, this process
-    // can never start another. Leaving the launcher up was a dead end - once a session has
-    // been used its Play button answers nothing, and the only way back was to force-quit
-    // WolkaraForever (reported on Dadpad, 2026-10-21: "if I quit the game inside WolkaraForever there is no
-    // way to start it again without killing the app completely"). So the process ends here,
-    // after a short note that the log keeps: the next tap on WolkaraForever is a fresh launch, with
-    // Play working again. This applies whether the guest closed cleanly or refused to start;
-    // neither case can be retried in this process.
     if (fullStartup && self.uiSession) {
-        [self.steamCloud flush];
         fprintf(log,"[host] %s: the session is over; ending this process so the next launch can start the game\n",
-                ok ? "guest closed" : "the guest did not start"); fflush(log);
-        [self showClosingPage:[app.name stringByAppendingString:WKLocalized(@"shell.hasClosed")]];
+                guestClosed ? "guest closed" : "the guest did not start");
+        fflush(log);
+        [self showClosingPage:guestClosed ? [app.name stringByAppendingString:WKLocalized(@"shell.hasClosed")]
+                                         : WKLocalized(@"shell.didNotStart")];
     }
     // Runtime callbacks retain this log for the life of the guest.
 }
@@ -1633,6 +1785,10 @@ static NSString *AKAudioStateDescription(void) {
 #pragma mark Development runs (launch arguments)
 
 - (void)startGuest {
+    if (self.externalJITReservationInProgress) {
+        self.startGuestAfterJITReservation=YES;
+        return;
+    }
     NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
     if([arguments containsObject:@"--local-shader-probe"]) {
         self.status.text=@"Testing the local shader compiler…";
@@ -1855,15 +2011,6 @@ static NSString *AKAudioStateDescription(void) {
         self.status.text=ok?@"Signed file-mapped code executed natively.":@"Signed file probe failed. See probe log.";
         return;
     }
-    for(NSString *argument in arguments) if([argument hasPrefix:@"--steam-cloud-sync="]) {
-        NSString *profile=[argument substringFromIndex:19];
-        self.steamCloud=[[TKSteamCloudCoordinator alloc] initWithProfile:profile documents:TKDocumentsPath(@"")];
-        self.status.text=@"Synchronizing Steam Cloud saves…";
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
-            NSError *error=nil;NSString *report=nil;BOOL ready=[self.steamCloud prepareWithReport:&report error:&error];
-            dispatch_async(dispatch_get_main_queue(),^{self.status.text=ready?report:(report?:[NSString stringWithFormat:@"Steam Cloud sync failed (%@:%ld). Saves preserved.",error.domain,(long)error.code]);});
-        });return;
-    }
     if([arguments containsObject:@"--signed-cache-probe"]) { self.status.text=TKSignedCacheProbeReport();return; }
     if([arguments containsObject:@"--shader-pause-probe"]) { self.status.text=TKShaderPauseProbeReport();return; }
     for (NSString *mode in @[@"wx",@"dual",@"rwx"]) if ([arguments containsObject:[@"--execution-probe=" stringByAppendingString:mode]]) {
@@ -1941,7 +2088,21 @@ int main(int argc, char *argv[]) {
     // setting asks for a string.
     WKLocalizationSetLogger(WKLanguageLogSink);
     @autoreleasepool {
+        // Preserve early low ranges for locally mapped routes only. An attached
+        // enabler must see the untouched address map and must not be queried here.
+        if (!hd_debugger_attached()) {
+            NSArray<NSString *> *arguments=NSProcessInfo.processInfo.arguments;
+            if (![arguments containsObject:TKExecutionModeSaveArgument]) {
+                TKExecutionMode mode=TKWolkaraForeverExecutionMode(arguments,NSUserDefaults.standardUserDefaults,
+                    [NSBundle.mainBundle objectForInfoDictionaryKey:TKExecutionModePreselectionKey],NULL);
+                if (mode==TKExecutionModeLocalSigning || mode==TKExecutionModeDeveloperService)
+                    nc_reserve_low_ranges();
+            }
+        }
         [TKBattleNetSession beginProcess];
+        // The saved game password, which belongs to the experimental Battle.net login: it answers
+        // the keyboard's requests from here on and tells it whether the key may be offered.
+        [TKBattleNetSavedPassword begin];
         return UIApplicationMain(argc, argv, nil, NSStringFromClass(AKHostAppDelegate.class));
     }
 }

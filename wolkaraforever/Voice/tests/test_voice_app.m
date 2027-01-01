@@ -558,7 +558,7 @@ static void TestSettings(void) {
         if ([key hasPrefix:@"AKInputTrigger."] || [key hasPrefix:@"AKVoice"]) [defaults removeObjectForKey:key];
 }
 
-static void TestLearning(void) {
+static void TestLearning(void (^completion)(void)) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     for (NSString *key in defaults.dictionaryRepresentation.allKeys)
         if ([key hasPrefix:@"AKInputTrigger."]) [defaults removeObjectForKey:key];
@@ -591,34 +591,38 @@ static void TestLearning(void) {
                                                           usingBlock:^(NSNotification *note) { (void)note; expired = YES; }];
     router.learningTimeout = 0.15;
     [router beginLearning];
-    Pump(0.5);
-    CHECK((expired), @"an armed mapping that hears nothing says so");
-    CHECK((!router.learning), @"and disarms itself");
-    [router reportElement:@"controller.button.b" value:1 pressed:YES device:@"pad" source:AKInputSourceController];
-    CHECK(([[[settings triggerForDevice:@"pad"] element] isEqualToString:before]),
-          @"a press after the timeout must not rewrite the mapping");
-    [NSNotificationCenter.defaultCenter removeObserver:token];
+    // Return to UIKit so the router's main-queue deadline can actually run.
+    // Pumping a nested run loop does not drain a main-queue callback reliably.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+        CHECK((expired), @"an armed mapping that hears nothing says so");
+        CHECK((!router.learning), @"and disarms itself");
+        [router reportElement:@"controller.button.b" value:1 pressed:YES device:@"pad" source:AKInputSourceController];
+        CHECK(([[[settings triggerForDevice:@"pad"] element] isEqualToString:before]),
+              @"a press after the timeout must not rewrite the mapping");
+        [NSNotificationCenter.defaultCenter removeObserver:token];
 
-    // Backgrounding clears it too.
-    router.learningTimeout = 20.0;
-    [router beginLearning];
-    [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
-    CHECK((!router.learning), @"going to the background disarms the mapper");
+        // Backgrounding clears it too.
+        router.learningTimeout = 20.0;
+        [router beginLearning];
+        [NSNotificationCenter.defaultCenter postNotificationName:UIApplicationDidEnterBackgroundNotification object:nil];
+        CHECK((!router.learning), @"going to the background disarms the mapper");
 
-    // And so does the pad going away: the element being learned no longer exists.
-    [router beginLearning];
-    [NSNotificationCenter.defaultCenter postNotificationName:GCControllerDidDisconnectNotification object:nil];
-    CHECK((!router.learning), @"a controller leaving disarms the mapper");
-    // But a pad arriving must not. It connects a moment after launch on real hardware,
-    // and cancelling then would make mapping impossible - measured in this fixture.
-    [router beginLearning];
-    [NSNotificationCenter.defaultCenter postNotificationName:GCControllerDidConnectNotification object:nil];
-    CHECK((router.learning), @"a controller arriving leaves the mapper armed");
-    [router cancelLearning];
+        // And so does the pad going away: the element being learned no longer exists.
+        [router beginLearning];
+        [NSNotificationCenter.defaultCenter postNotificationName:GCControllerDidDisconnectNotification object:nil];
+        CHECK((!router.learning), @"a controller leaving disarms the mapper");
+        // But a pad arriving must not. It connects a moment after launch on real hardware,
+        // and cancelling then would make mapping impossible - measured in this fixture.
+        [router beginLearning];
+        [NSNotificationCenter.defaultCenter postNotificationName:GCControllerDidConnectNotification object:nil];
+        CHECK((router.learning), @"a controller arriving leaves the mapper armed");
+        [router cancelLearning];
 
-    router.onLearned = nil;
-    for (NSString *key in defaults.dictionaryRepresentation.allKeys)
-        if ([key hasPrefix:@"AKInputTrigger."]) [defaults removeObjectForKey:key];
+        router.onLearned = nil;
+        for (NSString *key in defaults.dictionaryRepresentation.allKeys)
+            if ([key hasPrefix:@"AKInputTrigger."]) [defaults removeObjectForKey:key];
+        completion();
+    });
 }
 
 // Unsupported legacy patterns fail closed; the two supported modes still fire once
@@ -678,6 +682,18 @@ static void TestAudioSessionCoordinator(void) {
 
     // Nothing is claimed at the start, and push to talk is not active.
     CHECK((!coordinator.pushToTalkActive), @"push to talk is not active before anything asks");
+
+    // A running game may be interrupted before dictation has ever been used. The game lease must
+    // therefore begin observing immediately, then reactivate only when iPadOS says it may resume.
+    CHECK(([coordinator requestGamePlayback:@"the game begins before dictation"]), @"the game obtains playback before dictation");
+    NSString *beforeInterruptionEnd = coordinator.lastTransition;
+    [NSNotificationCenter.defaultCenter postNotificationName:AVAudioSessionInterruptionNotification
+                                                     object:nil
+                                                   userInfo:@{AVAudioSessionInterruptionTypeKey: @(AVAudioSessionInterruptionTypeEnded),
+                                                              AVAudioSessionInterruptionOptionKey: @(AVAudioSessionInterruptionOptionShouldResume)}];
+    Pump(0.2);
+    CHECK((![coordinator.lastTransition isEqualToString:beforeInterruptionEnd]), @"a resumable interruption reactivates the game lease");
+    CHECK(([session.category isEqualToString:AVAudioSessionCategoryPlayback]), @"the restored game session remains playback, got %@", session.category);
 
     // Taking the session for push to talk: PlayAndRecord with mixing, so the game keeps its
     // sound while the user talks. Record alone - which this shipped with - takes the output
@@ -1665,7 +1681,9 @@ static void TestVoiceScreens(UIWindow *window) {
     UILabel *mapping = (id)Find(settings.view, @"voice.mapping");
     CHECK((mapping.text.length > 0), @"and it says what is mapped, got nothing");
     CHECK((Find(settings.view, @"voice.map") != nil), @"and it has the Map button");
-    CHECK((Find(settings.view, @"voice.test") != nil), @"and keeps the dictation test inside button configuration");
+    // One door to the dictation test: the home page's own row. The settings page used to keep a
+    // second one, which meant the same page was reachable from two places that could disagree.
+    CHECK((Find(settings.view, @"voice.test") == nil), @"and no second dictation test inside button configuration");
     // Disabled options are not actionable, but they remain readable: otherwise the page
     // looks broken before the player has found the master switch.
     for (NSString *key in @[@"mappingCard", @"modeCard", @"afterCard", @"wordsCard"]) {
@@ -2074,7 +2092,10 @@ static void TestConfigWriteFailure(void) {
     TestInputInterest();
     TestTriggers();
     TestSettings();
-    TestLearning();
+    TestLearning(^{ [self performSelector:@selector(runRemainingTests) withObject:nil afterDelay:0]; });
+}
+
+- (void)runRemainingTests {
     TestTriggerPatterns();
     TestAudioSessionCoordinator();
     TestTheAdapterCannotTakeTheSessionFromPushToTalk();

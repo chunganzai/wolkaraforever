@@ -139,11 +139,13 @@ static char const AKAudioCoordinatorQueueKey;
             ? AVAudioSessionCategoryPlayAndRecord : AVAudioSessionCategoryPlayback;
         if (_lease == AKAudioLeaseGame &&
             [AVAudioSession.sharedInstance.category isEqualToString:expected]) {
+            [self startObserving];
             ok = YES;
             return;
         }
         _lease = AKAudioLeaseGame;
         ok = [self applyGameAudioPolicy];
+        if (ok) [self startObserving];
         [self logTransitionFrom:from to:(_dictationEnabled ? @"game duplex" : @"game") result:ok error:nil];
     }];
     return ok;
@@ -380,8 +382,8 @@ static char const AKAudioCoordinatorQueueKey;
         NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
         if (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan)
             [weakSelf theSessionWasTaken:@"an interruption"];
-        else
-            [weakSelf theInterruptionEnded];
+        else if ([note.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue] & AVAudioSessionInterruptionOptionShouldResume)
+            [weakSelf restoreGamePlayback];
     }];
     [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil
                          queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
@@ -415,16 +417,17 @@ static char const AKAudioCoordinatorQueueKey;
                       object:self userInfo:@{@"active": @NO}];
 }
 
-// An interruption ending is when the session can be taken again. The game's policy is restored only
-// if a game lease is held; nothing is forced while push to talk is recording.
-- (void)theInterruptionEnded {
+// Takes the session again after an interruption, which deactivates it but does not end the running
+// game's lease; asking for the lease once more would change nothing. The declared policy comes back,
+// including duplex when dictation is enabled, and nothing is forced while push to talk is recording.
+- (BOOL)restoreGamePlayback {
+    __block BOOL ok = NO;
     [self onTheQueue:^{
-        if (self->_pushToTalk) return;
-        if (self->_gameWantsPlayback) {
-            BOOL ok = [self applyPlaybackForGame];
-            [self logTransitionFrom:@"game" to:@"game" result:ok error:nil];
-        }
+        if (self->_pushToTalk || !self->_gameWantsPlayback) return;
+        ok = [self applyGameAudioPolicy];
+        [self logTransitionFrom:@"game" to:@"game" result:ok error:nil];
     }];
+    return ok;
 }
 
 @end
@@ -447,6 +450,11 @@ static char const AKAudioCoordinatorQueueKey;
 __attribute__((used, visibility("default")))
 BOOL TKWolkaraForeverRequestGamePlayback(void) {
     return [[AKAudioSessionCoordinator shared] requestGamePlayback:@"the CoreAudio adapter asked"];
+}
+
+__attribute__((used, visibility("default")))
+BOOL TKWolkaraForeverRestoreGamePlayback(void) {
+    return [[AKAudioSessionCoordinator shared] restoreGamePlayback];
 }
 
 // A reference the linker cannot argue with, and a line in the log that says whether the adapter will be

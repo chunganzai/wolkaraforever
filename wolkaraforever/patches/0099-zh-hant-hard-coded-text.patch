@@ -1,0 +1,95 @@
+diff --git a/launcher/App/DiagnosticsViewController.m b/launcher/App/DiagnosticsViewController.m
+index ec63ca2..5c1be75 100644
+--- a/launcher/App/DiagnosticsViewController.m
++++ b/launcher/App/DiagnosticsViewController.m
+@@ -1,5 +1,6 @@
+ #import "DiagnosticsViewController.h"
+ #import "Diagnostics.h"
++#import "TKZhHant.h"
+ 
+ @interface TKDiagnostic ()
+ - (void)runWithReport:(TKDiagnosticReport)report;
+@@ -56,7 +57,7 @@
+         [handle closeFile];
+         NSString *text=[[NSString alloc] initWithData:data?:NSData.data encoding:NSUTF8StringEncoding]?:
+             [[NSString alloc] initWithData:data?:NSData.data encoding:NSISOLatin1StringEncoding];
+-        _text=size>limit ? [@"… (showing the last 1 MiB; share the file for all of it)\n" stringByAppendingString:text?:@""] : text?:@"";
++        _text=size>limit ? [TKZhHantText(@"… (showing the last 1 MiB; share the file for all of it)\n") stringByAppendingString:text?:@""] : text?:@"";
+     }
+     _textView.text=_text;
+ }
+@@ -81,7 +82,7 @@
+ - (instancetype)initWithSections:(NSArray<TKDiagnosticSection *> *)sections {
+     if (!(self=[super initWithStyle:UITableViewStyleInsetGrouped])) return nil;
+     _sections=sections.copy; _logs=@[];
+-    self.title=@"Diagnostics";
++    self.title=TKZhHantText(@"Diagnostics");
+     return self;
+ }
+ - (void)viewDidLoad {
+@@ -116,11 +117,11 @@
+ }
+ - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+     (void)tableView;
+-    return [self isLogSection:section] ? @"Logs and reports" : _sections[(NSUInteger)section].title;
++    return [self isLogSection:section] ? TKZhHantText(@"Logs and reports") : _sections[(NSUInteger)section].title;
+ }
+ - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+     (void)tableView;
+-    return [self isLogSection:section] ? @"Files in Tolkara's Documents folder, newest first." : _sections[(NSUInteger)section].footer;
++    return [self isLogSection:section] ? TKZhHantText(@"Files in Tolkara's Documents folder, newest first.") : _sections[(NSUInteger)section].footer;
+ }
+ - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+     UITableViewCell *cell=[tableView dequeueReusableCellWithIdentifier:@"cell" forIndexPath:indexPath];
+@@ -130,7 +131,7 @@
+     cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+     if ([self isLogSection:indexPath.section]) {
+         if (!_logs.count) {
+-            content.text=@"No logs yet";
++            content.text=TKZhHantText(@"No logs yet");
+             content.textProperties.color=UIColor.secondaryLabelColor;
+             cell.accessoryType=UITableViewCellAccessoryNone;
+             cell.selectionStyle=UITableViewCellSelectionStyleNone;
+@@ -183,12 +184,12 @@
+ - (void)startDiagnostic:(TKDiagnostic *)diagnostic {
+     _running=YES;
+     TKReportViewController *report=[[TKReportViewController alloc] initWithTitle:diagnostic.title file:nil];
+-    report.text=@"Running…";
++    report.text=TKZhHantText(@"Running…");
+     [self.navigationController pushViewController:report animated:YES];
+     __weak TKDiagnosticsViewController *weakSelf=self;
+     [diagnostic runWithReport:^(NSString *text, BOOL finished) {
+         dispatch_block_t update=^{
+-            report.text=text;
++            report.text=TKZhHantText(text);
+             if (!finished) return;
+             TKDiagnosticsViewController *strongSelf=weakSelf;
+             if (strongSelf) { strongSelf->_running=NO; [strongSelf reloadLogs]; }
+diff --git a/launcher/App/StartupActivityText.m b/launcher/App/StartupActivityText.m
+index 5839df9..ced4fd1 100644
+--- a/launcher/App/StartupActivityText.m
++++ b/launcher/App/StartupActivityText.m
+@@ -1,4 +1,5 @@
+ #import "StartupActivityText.h"
++#import "TKZhHant.h"
+ 
+ static NSString *Elapsed(NSTimeInterval seconds) {
+     unsigned whole = (unsigned)MAX(0, seconds);
+@@ -22,7 +23,9 @@ static NSString *Shortened(NSString *path) {
+ 
+ NSString *TKStartupStepText(const char *step, unsigned long long done, unsigned long long total) {
+     if (!step) return nil;
+-    if (!total) return @(step);
++    if (!total) return TKZhHantText(@(step));
++    if (TKZhHantUI())
++        return [NSString localizedStringWithFormat:@"%@（%llu／%llu）", TKZhHantText(@(step)), done, total];
+     return [NSString localizedStringWithFormat:@"%s (%llu of %llu)", step, done, total];
+ }
+ 
+@@ -31,5 +34,5 @@ NSString *TKStartupActivityText(NSString *step, NSTimeInterval seconds, NSString
+     if (step) [lines addObject:[NSString stringWithFormat:@"Now: %@ · %@", step, Elapsed(seconds)]];
+     if (file) [lines addObject:[NSString stringWithFormat:@"Last file written: %@ · %@ · %@ ago", Shortened(file),
+         FileSize(bytes), Elapsed(age)]];
+-    return [lines componentsJoinedByString:@"\n"];
++    return TKZhHantText([lines componentsJoinedByString:@"\n"]);
+ }

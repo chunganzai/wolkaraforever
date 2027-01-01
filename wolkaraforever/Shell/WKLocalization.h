@@ -36,6 +36,8 @@ typedef NS_ENUM(NSInteger, WKAppLanguage) {
     WKAppLanguageEnglish,
     WKAppLanguageGerman,
     WKAppLanguageFrench,
+    // Personal build: Traditional Chinese (zh-Hant.lproj).
+    WKAppLanguageChineseTraditional,
 };
 
 /// Posted when the app-language setting changes, on the thread that changed it. The
